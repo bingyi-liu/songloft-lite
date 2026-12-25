@@ -76,6 +76,7 @@ func (a *App) setupAPIV1Router() {
 	authHandler := handlers.NewAuthHandler(a.authService)
 	a.mediaPlayers = mediaplayer.New(a.jsPluginManager, a.db.MediaPlayerClientRepository())
 	players := handlers.NewMediaPlayersHandler(a.mediaPlayers, a.authService)
+	discoverHandler := handlers.NewDiscoverHandler(a.jsPluginManager)
 	hlsHandler := handlers.NewHLSHandler(a.songService, a.configService)
 	videoHLSHandler := handlers.NewVideoHLSHandler(a.songService, a.cacheService)
 	songHandler := handlers.NewSongHandler(
@@ -181,6 +182,8 @@ func (a *App) setupAPIV1Router() {
 		// 需要授权的路由组
 		r.Group(func(r chi.Router) {
 			r.Use(app_middleware.AuthMiddleware(a.authService))
+
+			discoverHandler.RegisterRoutes(r)
 
 			r.Group(func(r chi.Router) {
 				r.Use(app_middleware.RequireMediaPlayerToken)

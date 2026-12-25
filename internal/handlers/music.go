@@ -1678,6 +1678,10 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 
 	mp3Radio := strings.HasSuffix(r.URL.Path, "/play.mp3")
 	prefetch := !mp3Radio && r.URL.Query().Get("prefetch") == "1"
+	// warm=1：客户端「下一首预热」的短 Range GET。与 prefetch=1 的 202 后台下载不同，
+	// 它仍按普通播放返回音频切片，但不调用 Activate，也不登记为 CatPlay ——
+	// 否则预热下一首会把当前正在播放的流从 playActivity 里取消掉。
+	warm := !mp3Radio && !prefetch && r.URL.Query().Get("warm") == "1"
 
 	ctx := r.Context()
 	song, err := h.songService.GetByID(ctx, songID)
@@ -1711,8 +1715,15 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 
 	// Only an applicable playback request can cancel work on the previous song.
 	sk := playactivity.SessionFromContext(ctx)
-	if !prefetch && !(mp3Radio && r.Method == http.MethodHead) && h.playActivity != nil {
+	if !prefetch && !warm && !(mp3Radio && r.Method == http.MethodHead) && h.playActivity != nil {
 		h.playActivity.Activate(sk, songID)
+	}
+
+	// source_quality：音源侧格式选择（如 320k / flac）。由插件直接返回对应格式的直链，
+	// 不走服务端 ffmpeg 转码；仅对插件来源的远程歌曲生效，缓存按质量分桶保存。
+	sourceQuality := services.NormalizeSourceQuality(r.URL.Query().Get("source_quality"))
+	if sourceQuality != "" && (song.Type != models.TypeRemote || !song.IsPluginSourced()) {
+		sourceQuality = ""
 	}
 
 	targetFormat := r.URL.Query().Get("format")
@@ -1769,6 +1780,13 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 	if !videoIntent && targetFormat == "" && (normalize || compatibilityTranscode) {
 		targetFormat = "mp3"
 	}
+	// 显式音源质量请求保证不转码：清空 format/quality/normalize 推导出的转码参数。
+	if sourceQuality != "" {
+		targetFormat = ""
+		bitrate = 0
+		normalize = false
+		compatibilityTranscode = false
+	}
 
 	// 绕过缓存时，HEAD 使用相同的播放参数查找已生成的临时文件。
 	seekSeconds, speed := 0.0, 1.0
@@ -1787,7 +1805,7 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				pctx, release := h.trackActivity(context.Background(), sk, song.ID, playactivity.CatPrefetch)
 				defer release()
-				h.prepareSongPlayback(pctx, song, targetFormat, bitrate, normalize)
+				h.prepareSongPlayback(pctx, song, targetFormat, bitrate, normalize, sourceQuality)
 			}()
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -1798,7 +1816,11 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 	// 同时读取外接磁盘。保留同曲请求，兼容同一客户端向多台音箱的同步播放。
 	var releasePlay func()
 	if h.playActivity != nil && r.Method != http.MethodHead {
-		playCtx, release := h.trackActivity(r.Context(), sk, song.ID, playactivity.CatPlay)
+		activityCat := playactivity.CatPlay
+		if warm {
+			activityCat = playactivity.CatPrefetch
+		}
+		playCtx, release := h.trackActivity(r.Context(), sk, song.ID, activityCat)
 		releasePlay = release
 		r = r.WithContext(playCtx)
 	}
@@ -1811,13 +1833,15 @@ func (h *SongHandler) GetSongPlay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	opts := servePlayOptions{
-		targetFormat: targetFormat,
-		bitrate:      bitrate,
-		videoIntent:  videoIntent,
-		trackIndex:   trackIndex,
-		normalize:    normalize,
-		seekSeconds:  seekSeconds,
-		speed:        speed,
+		targetFormat:  targetFormat,
+		bitrate:       bitrate,
+		videoIntent:   videoIntent,
+		trackIndex:    trackIndex,
+		normalize:     normalize,
+		seekSeconds:   seekSeconds,
+		speed:         speed,
+		sourceQuality: sourceQuality,
+		warm:          warm,
 	}
 
 	switch song.Type {
@@ -1854,13 +1878,15 @@ func (h *SongHandler) GetVersionedSongPlay(w http.ResponseWriter, r *http.Reques
 // servePlayOptions 是 serveLocal / serveRemote / serveCachedFile 共用的播放参数。
 // 收成结构体而非位置参数：这些字段里相邻的 int/bool/float64 用位置传参极易调错且编译器不报。
 type servePlayOptions struct {
-	targetFormat string  // 目标转码格式（format 参数，已含 quality/normalize 推导出的默认值）
-	bitrate      int     // 目标码率 kbps，0=原始音质
-	videoIntent  bool    // media=video：直出原容器保留画面
-	trackIndex   int     // 抽轨（audio-relative 0-based），< 0 = 不抽轨
-	normalize    bool    // EBU R128 音量均衡
-	seekSeconds  float64 // 从第 N 秒起播，0 = 从头
-	speed        float64 // 播放倍速 [0.5, 2.0]，1.0 = 不变速
+	targetFormat  string  // 目标转码格式（format 参数，已含 quality/normalize 推导出的默认值）
+	bitrate       int     // 目标码率 kbps，0=原始音质
+	videoIntent   bool    // media=video：直出原容器保留画面
+	trackIndex    int     // 抽轨（audio-relative 0-based），< 0 = 不抽轨
+	normalize     bool    // EBU R128 音量均衡
+	seekSeconds   float64 // 从第 N 秒起播，0 = 从头
+	speed         float64 // 播放倍速 [0.5, 2.0]，1.0 = 不变速
+	sourceQuality string  // 音源侧质量（source_quality 参数），非空时直接向插件请求对应格式、不转码
+	warm          bool    // 下一首预热的短 Range 请求：不抢占当前播放的 playActivity
 }
 
 // parseSeekSeconds 解析 seek 查询参数。
@@ -2413,8 +2439,19 @@ func (h *SongHandler) ActivateSong(w http.ResponseWriter, r *http.Request) {
 // normalize 必须与真实播放请求一致：均衡产物的缓存键带 "norm." 标记
 // （见 transcodedFileName），预热成非均衡产物等于白热，真实播放仍会冷启动整首 loudnorm
 // 并把设备的首个 play 请求阻塞 20+ 秒（songloft-org/songloft-plugin-miot#61）。
-func (h *SongHandler) prepareSongPlayback(ctx context.Context, song *models.Song, targetFormat string, bitrate int, normalize bool) {
+func (h *SongHandler) prepareSongPlayback(ctx context.Context, song *models.Song, targetFormat string, bitrate int, normalize bool, sourceQuality string) {
 	if song == nil {
+		return
+	}
+	if sourceQuality != "" && song.Type == models.TypeRemote && song.IsPluginSourced() {
+		if _, ok := h.cacheService.FindCachedSourceVariant(ctx, song, sourceQuality); ok {
+			return
+		}
+		if _, err := h.cacheService.GetSourceVariant(ctx, song, sourceQuality); err != nil {
+			slog.Warn("prefetch source quality failed", "songId", song.ID, "sourceQuality", sourceQuality, "error", err)
+		} else {
+			slog.Info("prefetch ready", "songId", song.ID, "sourceQuality", sourceQuality)
+		}
 		return
 	}
 	var srcPath string
@@ -2904,6 +2941,10 @@ func radioTranscodeContentType(format string) string {
 // 失败时:返回 502,后台异步切源(若注入了 reassigner),客户端下次播放该 song 会用新源。
 // targetFormat 非空且与原格式不同时,对已缓存文件走 ffmpeg 转码。
 func (h *SongHandler) serveRemote(w http.ResponseWriter, r *http.Request, song *models.Song, opts servePlayOptions) {
+	if opts.sourceQuality != "" && song.IsPluginSourced() {
+		h.serveRemoteSourceQuality(w, r, song, opts)
+		return
+	}
 	if song.BypassCache {
 		h.serveUncachedRemote(w, r, song, opts)
 		return
@@ -2936,7 +2977,11 @@ func (h *SongHandler) serveRemote(w http.ResponseWriter, r *http.Request, song *
 		sk := playactivity.SessionFromContext(r.Context())
 		resolveCtx, cancelResolve := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancelResolve()
-		trackedCtx, releaseResolve := h.trackActivity(resolveCtx, sk, song.ID, playactivity.CatPlay)
+		resolveCat := playactivity.CatPlay
+		if opts.warm {
+			resolveCat = playactivity.CatPrefetch
+		}
+		trackedCtx, releaseResolve := h.trackActivity(resolveCtx, sk, song.ID, resolveCat)
 		defer releaseResolve()
 		resolved, err := h.cacheService.ResolveURL(trackedCtx, song)
 		if err != nil {
@@ -2979,7 +3024,7 @@ func (h *SongHandler) serveRemote(w http.ResponseWriter, r *http.Request, song *
 
 	// 4. 流式代理 + 后台缓存
 	songCopy := *song
-	ServeRemoteResourceWithCache(w, r, playURL, upstreamHeaders,
+	if err := ServeRemoteResourceWithCache(w, r, playURL, upstreamHeaders,
 		func(tmpPath, contentType string) {
 			ext := services.GetExtFromContentType(contentType)
 			h.cacheService.FinalizeCache(context.Background(), &songCopy, tmpPath, ext)
@@ -2987,7 +3032,69 @@ func (h *SongHandler) serveRemote(w http.ResponseWriter, r *http.Request, song *
 		func() {
 			h.cacheService.AsyncDownloadAndCache(context.Background(), &songCopy, playURL, upstreamHeaders)
 		},
-	)
+	); err != nil && r.Context().Err() == nil && song.IsPluginSourced() {
+		// 缓存的直链可能已过期/被上游拒绝，丢弃后下一次请求重新向插件解析。
+		h.cacheService.InvalidateResolvedURL(song, "")
+	}
+}
+
+// serveRemoteSourceQuality 按音源侧质量提供插件歌曲流：命中该质量的原格式缓存直接提供，
+// 否则用 quality 上下文向插件解析直链，代理流式播放并异步写入质量专属缓存（不转码）。
+func (h *SongHandler) serveRemoteSourceQuality(w http.ResponseWriter, r *http.Request, song *models.Song, opts servePlayOptions) {
+	ctx := r.Context()
+	if cachedPath, ok := h.cacheService.FindCachedSourceVariant(ctx, song, opts.sourceQuality); ok {
+		h.serveCachedFile(w, r, song, cachedPath, servePlayOptions{seekSeconds: opts.seekSeconds, speed: opts.speed})
+		return
+	}
+	sk := playactivity.SessionFromContext(ctx)
+	resolveCtx, cancelResolve := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelResolve()
+	resolveCat := playactivity.CatPlay
+	if opts.warm {
+		resolveCat = playactivity.CatPrefetch
+	}
+	trackedCtx, releaseResolve := h.trackActivity(resolveCtx, sk, song.ID, resolveCat)
+	defer releaseResolve()
+	resolved, err := h.cacheService.ResolveURLWithSourceQuality(trackedCtx, song, opts.sourceQuality)
+	if err != nil {
+		slog.Warn("resolve url failed for source quality", "songId", song.ID, "sourceQuality", opts.sourceQuality, "error", err)
+		if h.reassigner != nil {
+			h.reassigner.AsyncReassign(song.ID, sk)
+		}
+		respondError(w, http.StatusBadGateway, "source unavailable", nil)
+		return
+	}
+	playURL, upstreamHeaders := resolved.URL, resolved.Headers
+	if ctx.Err() != nil {
+		slog.Info("client disconnected during source-quality resolve, triggering background cache",
+			"songId", song.ID, "sourceQuality", opts.sourceQuality)
+		songCopy := *song
+		quality := opts.sourceQuality
+		go h.cacheService.AsyncDownloadSourceVariant(context.Background(), &songCopy, quality, playURL, upstreamHeaders)
+		return
+	}
+	songCopy := *song
+	quality := opts.sourceQuality
+	if song.BypassCache {
+		if err := ServeRemoteResourceWithCache(w, r, playURL, upstreamHeaders, nil, nil); err != nil && ctx.Err() == nil {
+			h.cacheService.InvalidateResolvedURL(song, quality)
+		}
+		return
+	}
+	if err := ServeRemoteResourceWithCache(w, r, playURL, upstreamHeaders,
+		func(tmpPath, contentType string) {
+			ext := services.GetExtFromContentType(contentType)
+			if _, err := h.cacheService.FinalizeSourceVariant(context.Background(), &songCopy, quality, tmpPath, ext); err != nil {
+				_ = os.Remove(tmpPath)
+				slog.Warn("finalize source variant cache failed", "songId", songCopy.ID, "sourceQuality", quality, "error", err)
+			}
+		},
+		func() {
+			h.cacheService.AsyncDownloadSourceVariant(context.Background(), &songCopy, quality, playURL, upstreamHeaders)
+		},
+	); err != nil && ctx.Err() == nil {
+		h.cacheService.InvalidateResolvedURL(song, quality)
+	}
 }
 
 func (h *SongHandler) serveUncachedRemote(w http.ResponseWriter, r *http.Request, song *models.Song, opts servePlayOptions) {

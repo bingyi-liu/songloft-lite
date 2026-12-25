@@ -24,19 +24,79 @@ const (
 	ProviderActionPath = "/_host/media-players/action"
 )
 
+type QueueSong struct {
+	ID          int     `json:"id"`
+	Type        string  `json:"type,omitempty"`
+	Title       string  `json:"title"`
+	Artist      string  `json:"artist,omitempty"`
+	Album       string  `json:"album,omitempty"`
+	Duration    float64 `json:"duration,omitempty"`
+	FilePath    string  `json:"file_path,omitempty"`
+	URL         string  `json:"url,omitempty"`
+	CoverURL    string  `json:"cover_url,omitempty"`
+	LyricURL    string  `json:"lyric_url,omitempty"`
+	FileSize    int64   `json:"file_size,omitempty"`
+	Format      string  `json:"format,omitempty"`
+	BitRate     int     `json:"bit_rate,omitempty"`
+	SampleRate  int     `json:"sample_rate,omitempty"`
+	IsLive      bool    `json:"is_live,omitempty"`
+	BypassCache bool    `json:"bypass_cache,omitempty"`
+}
+
+type Queue struct {
+	Songs    []QueueSong `json:"songs"`
+	Index    int         `json:"index"`
+	PlayMode string      `json:"play_mode,omitempty"`
+}
+
+func validActionName(name string) bool {
+	switch name {
+	case "play", "pause", "stop", "next", "previous", "set_volume", "seek", "set_queue":
+		return true
+	}
+	return false
+}
+
+func (q Queue) valid() bool {
+	if len(q.Songs) == 0 || q.Index < 0 || q.Index >= len(q.Songs) {
+		return false
+	}
+	switch q.PlayMode {
+	case "", "order", "loop", "single", "random", "singlePlay":
+	default:
+		return false
+	}
+	for _, song := range q.Songs {
+		if strings.TrimSpace(song.Title) == "" || song.Duration < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 type Action struct {
-	Action string   `json:"action" enums:"play,pause,stop,next,previous,set_volume"`
-	Volume *float64 `json:"volume,omitempty"`
+	Action   string   `json:"action" enums:"play,pause,stop,next,previous,set_volume,seek,set_queue"`
+	Volume   *float64 `json:"volume,omitempty"`
+	Position *float64 `json:"position,omitempty"`
+	Queue    *Queue   `json:"queue,omitempty"`
 }
 
 func (a Action) Validate() error {
 	switch a.Action {
 	case "play", "pause", "stop", "next", "previous":
-		if a.Volume == nil {
+		if a.Position == nil && a.Queue == nil && (a.Volume == nil || (*a.Volume >= 0 && *a.Volume <= 1)) {
 			return nil
 		}
 	case "set_volume":
-		if a.Volume != nil && *a.Volume >= 0 && *a.Volume <= 1 {
+		if a.Volume != nil && *a.Volume >= 0 && *a.Volume <= 1 && a.Position == nil && a.Queue == nil {
+			return nil
+		}
+	case "seek":
+		if a.Position != nil && *a.Position >= 0 && a.Volume == nil && a.Queue == nil {
+			return nil
+		}
+	case "set_queue":
+		if a.Queue != nil && a.Queue.valid() && a.Volume == nil && a.Position == nil {
 			return nil
 		}
 	}
@@ -89,7 +149,7 @@ func (s State) normalized() State {
 		if action == "set_volume" {
 			return false
 		}
-		return (Action{Action: action}).Validate() != nil
+		return !validActionName(action)
 	})
 	slices.Sort(s.Capabilities)
 	s.Capabilities = slices.Compact(s.Capabilities)

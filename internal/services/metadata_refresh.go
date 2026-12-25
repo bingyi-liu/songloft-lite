@@ -26,10 +26,13 @@ func dropFilenameFallbackTitle(title, filePath string) string {
 	return title
 }
 
-// NeedsMetadata 判断歌曲是否缺少技术元数据（与 ListSongsNeedingMetadata SQL 条件一致）。
+// NeedsMetadata 判断歌曲是否缺少关键技术元数据。
+//
+// 只有时长未知的远程歌曲（WebDAV/无时长来源）才需要在导入后后台探测；
+// 在线音源歌曲已有时长/封面，bitRate/sampleRate/format 缺失不应触发整批 URL 解析——
+// 那会在导入歌单时把所有歌曲逐一取链，占满插件调度器并拖死语音点歌/正常播放。
 func NeedsMetadata(song *models.Song) bool {
-	return song.Type == models.TypeRemote && !song.BypassCache &&
-		(song.Duration == 0 || song.BitRate == 0 || song.SampleRate == 0 || song.Format == "")
+	return song.Type == models.TypeRemote && !song.BypassCache && song.Duration == 0
 }
 
 // RefreshSongsBackground 对刚导入、缺失技术元数据的网络歌曲发起后台异步探测补齐。

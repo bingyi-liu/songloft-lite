@@ -1085,6 +1085,62 @@ func TestGetSongPlayTracksAndCancelsLocalStreams(t *testing.T) {
 	}
 }
 
+func TestGetSongPlayWarmDoesNotCancelCurrentStream(t *testing.T) {
+	db := testutil.OpenMemoryDB(t)
+	repo := db.SongRepository()
+	songService := services.NewSongService(repo, nil, nil, nil, nil, nil)
+	activity := playactivity.New()
+	handler := NewSongHandler(songService, nil, nil, nil, nil, activity)
+
+	firstPath := writeSeekTestFile(t, "first.mp3")
+	nextPath := writeSeekTestFile(t, "next.mp3")
+	firstID := seedSong(t, repo, &models.Song{Type: models.TypeLocal, Title: "第一首", FilePath: firstPath})
+	nextID := seedSong(t, repo, &models.Song{Type: models.TypeLocal, Title: "下一首", FilePath: nextPath})
+	request := func(id int64, query string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/songs/"+strconv.FormatInt(id, 10)+"/play?"+query, nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", strconv.FormatInt(id, 10))
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+		ctx = context.WithValue(ctx, contextkeys.ClientIDKey, "warm-client")
+		return req.WithContext(ctx)
+	}
+
+	firstWriter := newBlockingResponseWriter()
+	firstDone := make(chan struct{})
+	go func() {
+		handler.GetSongPlay(firstWriter, request(firstID, ""))
+		close(firstDone)
+	}()
+	select {
+	case <-firstWriter.started:
+	case <-time.After(time.Second):
+		t.Fatal("current stream did not start")
+	}
+
+	// 预热下一首（warm=1）不应触发 Activate 取消当前正在播放的流。
+	rr := httptest.NewRecorder()
+	handler.GetSongPlay(rr, request(nextID, "warm=1"))
+	if rr.Code != http.StatusOK || rr.Body.String() != "audio-file-bytes" {
+		t.Fatalf("warm request = %d %q", rr.Code, rr.Body.String())
+	}
+	sk := playactivity.SessionKey{ClientID: "warm-client"}
+	if got := activity.Size(sk); got != 1 {
+		t.Fatalf("active work after warm = %d, want 1 (current stream only)", got)
+	}
+	select {
+	case <-firstDone:
+		t.Fatal("warm request cancelled the current stream")
+	default:
+	}
+
+	close(firstWriter.release)
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		t.Fatal("current stream did not finish after release")
+	}
+}
+
 // TestGetSongPlaySeekStreamsMP3 验证本地歌曲带 seek 时走流式 MP3：
 // chunked（无 Content-Length）、no-store，且 ffmpeg 参数契约完整。
 func TestGetSongPlaySeekStreamsMP3(t *testing.T) {

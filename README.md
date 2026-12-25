@@ -19,6 +19,26 @@
   <strong>🎵 面向个人用户的自托管音乐服务器 — 仅管理你合法拥有的音乐</strong>
 </p>
 
+## 📱 本仓库定制（bingyi-liu fork）
+
+本仓库是 [songloft-org/songloft](https://github.com/songloft-org/songloft) 的个人定制分支，主要优化手机端 `player-lynx` 体验、播放链路延迟与插件协同：
+
+- **移动端界面**：发现页紧凑顶栏、44px 音源标签、浮动玻璃搜索胶囊、热搜网格、儿童频道拆分；迷你播放器 44px、命名设备投放胶囊与下拉弹层、播放队列抽屉、曲库改版。
+- **播放器与歌词**：歌词统一行高、淡入淡出与平滑居中滚动；远程插件歌曲延后歌词请求；下一首提前通过 `warm=1` Range 预热；播放/切歌优先释放当前流。
+- **播放延迟优化**：音源解析结果 90 秒缓存与并发合并；QuickJS 沙箱环境 5 分钟复用；按设备型号透传 `source_quality` 到音源侧；上游失败时自动失效缓存。
+- **后端增强**：发现页 3 分钟缓存 + inflight 去重；JS 插件静态资源 `no-cache`；与落雪音源融合版配合提供远程歌词提供者；智能音箱插件按设备型号选择音源侧音质。
+- **配套仓库**：[落雪音源（融合版）](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [智能音箱插件（miot lite）](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx 客户端](https://github.com/bingyi-liu/songloft-player-lynx) · [UI 原型](https://github.com/bingyi-liu/songloft-ui-proposal)
+
+### 手机端截图
+
+| 发现首页 | 聚合搜索 | 全屏播放器 |
+| --- | --- | --- |
+| <img src="docs/public/screenshots/custom/mobile-home.png" width="220" alt="发现首页"> | <img src="docs/public/screenshots/custom/mobile-search.png" width="220" alt="聚合搜索"> | <img src="docs/public/screenshots/custom/mobile-player.png" width="220" alt="全屏播放器"> |
+| **歌词（韩语 + 中文翻译）** | **播放队列** | **曲库** |
+| <img src="docs/public/screenshots/custom/mobile-lyrics.png" width="220" alt="歌词"> | <img src="docs/public/screenshots/custom/mobile-queue.png" width="220" alt="播放队列"> | <img src="docs/public/screenshots/custom/mobile-library.png" width="220" alt="曲库"> |
+
+> 截图基于内置 Lynx Web（390×844 视口）实际运行界面抓取。
+
 > 📣 **关于改名**：本项目自 v2.0 起由 **MiMusic** 更名为 **Songloft**（内核与功能不变，仅品牌升级）。老的 `mimusic-org` GitHub 组织与 `hanxi/mimusic` Docker 镜像保留至少一年作跳转，但不再更新。详见 [GitHub Releases](https://github.com/songloft-org/songloft/releases)。
 
 <p align="center">
@@ -62,6 +82,8 @@
 <a id="screenshots"></a>
 
 ## 🖼️ 界面截图
+
+> 本仓库定制版手机端截图见上方「手机端截图」；以下为上游完整界面截图。
 
 <p align="center">
   <img src="docs/public/screenshots/home-desktop.webp" alt="Lynx Web 首页 · 桌面" width="600" height="375">

@@ -19,6 +19,24 @@
   <strong>🎵 A self-hosted music server for personal use — manage only the music you legally own</strong>
 </p>
 
+## 📱 Custom fork (bingyi-liu)
+
+This repository is a personal fork of [songloft-org/songloft](https://github.com/songloft-org/songloft). It focuses on mobile `player-lynx` UX, playback latency and plugin integration:
+
+- **Mobile UI**: compact discover header, 44px source tabs, floating glass search capsule, hot-search grid, kids channel split; 44px mini player, named cast chip with anchored dropdown, queue drawer and redesigned library.
+- **Player & lyrics**: uniform lyric row geometry with fade and smooth centered scrolling; deferred lyric fetch for remote plugin songs; next-track `warm=1` Range prefetch without interrupting the current stream.
+- **Playback latency**: 90s resolved-URL cache with inflight coalescing; 5-minute QuickJS sandbox env reuse; per-device `source_quality` passed to sources; cache invalidation on upstream errors.
+- **Backend**: 3-minute discover cache with inflight dedupe; `no-cache` for JS plugin bundles; lyric provider integration with the fused lxmusic plugin; per-model audio format support for the MioT plugin.
+- **Companion repos**: [lxmusic fused plugin](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [miot lite plugin](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx fork](https://github.com/bingyi-liu/songloft-player-lynx) · [UI proposal](https://github.com/bingyi-liu/songloft-ui-proposal)
+
+### Mobile screenshots
+
+| Discover home | Search results | Full player |
+| --- | --- | --- |
+| <img src="docs/public/screenshots/custom/mobile-home.png" width="220" alt="Discover home"> | <img src="docs/public/screenshots/custom/mobile-search.png" width="220" alt="Search results"> | <img src="docs/public/screenshots/custom/mobile-player.png" width="220" alt="Full player"> |
+| **Lyrics (Korean + Chinese translation)** | **Play queue** | **Library** |
+| <img src="docs/public/screenshots/custom/mobile-lyrics.png" width="220" alt="Lyrics"> | <img src="docs/public/screenshots/custom/mobile-queue.png" width="220" alt="Queue"> | <img src="docs/public/screenshots/custom/mobile-library.png" width="220" alt="Library"> |
+
 > 📣 **About the rename**: As of v2.0, this project has been renamed from **MiMusic** to **Songloft** (the core and features remain unchanged — this is only a brand upgrade). The old `mimusic-org` GitHub organization and the `hanxi/mimusic` Docker image will be kept as redirects for at least one year but will no longer be updated. See the [GitHub Releases](https://github.com/songloft-org/songloft/releases) for details.
 
 <p align="center">
@@ -62,6 +80,8 @@
 <a id="screenshots"></a>
 
 ## 🖼️ Screenshots
+
+> Custom mobile screenshots are shown above in "Custom fork"; the gallery below is from upstream.
 
 <p align="center">
   <img src="docs/public/screenshots/home-desktop.webp" alt="Lynx Web Home · Desktop" width="600" height="375">

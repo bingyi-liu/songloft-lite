@@ -183,8 +183,11 @@ func (c *CacheService) findCachedFileBySong(song *models.Song) (string, bool) {
 		if !strings.HasPrefix(name, base) || strings.HasSuffix(name, ".tmp") {
 			continue
 		}
-		// 派生文件必须通过指定格式、码率等参数的转码缓存查找来匹配。
+		// 派生文件必须通过指定格式、码率等参数的转码缓存 / 音源质量分桶查找来匹配。
 		if strings.HasPrefix(name, base+transcodeCacheMarker) {
+			continue
+		}
+		if strings.HasPrefix(name, base+sourceQualityCacheMarker) {
 			continue
 		}
 		if name == base || (len(name) > len(base) && name[len(base)] == '.') {
@@ -517,6 +520,22 @@ func (c *CacheService) ResolveURL(ctx context.Context, song *models.Song) (*sour
 		return nil, ErrNoOrchestrator
 	}
 	return c.orchestrator.ResolveURL(ctx, songInfoOf(song))
+}
+
+// InvalidateResolvedURL 丢弃歌曲当前缓存的解析直链，让下一次请求重新向插件取链。
+func (c *CacheService) InvalidateResolvedURL(song *models.Song, quality string) {
+	if c.orchestrator == nil || song == nil {
+		return
+	}
+	q := ""
+	if quality != "" {
+		q = NormalizeSourceQuality(quality)
+	}
+	if inv, ok := c.orchestrator.(interface {
+		InvalidateResolvedURL(song *source.SongInfo, quality string)
+	}); ok {
+		inv.InvalidateResolvedURL(songInfoOf(song), q)
+	}
 }
 
 // externalDownloadStallTimeout 纯外链下载的停滞空闲超时:连续该时长读不到字节才判死。

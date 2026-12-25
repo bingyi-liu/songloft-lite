@@ -584,8 +584,15 @@ func (m *Manager) tryServeStaticFile(w http.ResponseWriter, r *http.Request, sta
 		return true
 	}
 
-	// 其他静态资源：强缓存
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	// 插件 bundle / 脚本 / 样式文件名不带内容哈希，不能 immutable：
+	// 更新插件后必须重新验证，否则手机浏览器会长期使用旧缓存。
+	if strings.HasSuffix(lower, ".bundle") || strings.HasSuffix(lower, ".js") ||
+		strings.HasSuffix(lower, ".mjs") || strings.HasSuffix(lower, ".css") ||
+		strings.HasSuffix(lower, ".json") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	if strings.HasSuffix(lower, ".bundle") && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		compressLynxBundle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

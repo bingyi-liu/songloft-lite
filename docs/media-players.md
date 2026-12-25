@@ -69,14 +69,14 @@ curl -fsSN -H "Authorization: Bearer $SONGLOFT_TOKEN" \
 - 曲库封面路径拼接到配置的 Songloft 地址之后，保留部署子路径，由集成后端带 Token 读取。外部 HTTP(S) 封面直接读取，Songloft Token 只发往配置的 Songloft 实例。
 - SSE 首帧和后续 `snapshot` 事件均携带全量 JSON。重连从新快照重新同步，无需保存游标。约每 15 秒发送心跳并检查凭证。撤销 Token 后已有连接会在下一次检查时关闭，新请求会收到 `401`。
 - Lynx 的租约在最后一次续租后 45 秒过期，届时保留设备 ID 并标记不可用。显式关闭开关会在注销成功后从快照移除设备。断网时本地立即停止执行命令，并在恢复连接后发送注销。
-- 动作为 `play`、`pause`、`stop`、`next`、`previous` 和 `set_volume`。`play` 恢复当前播放。仅调音量时传 `volume`。动作受理返回 `204`。无效参数为 `400`，设备已移除为 `404`，动作与能力或当前状态冲突为 `409`，设备不可用或确认超时为 `503`。浏览器限制可能要求用户先在页面交互，控制响应后通过状态确认是否已起播。超时或断线后先读快照确认结果，尤其是切歌动作。
+- 动作为 `play`、`pause`、`stop`、`next`、`previous`、`set_volume`、`seek` 和 `set_queue`。`play` 恢复当前播放。仅调音量时传 `volume`；`seek` 传 `position`（秒）；`set_queue` 传 `queue`（`{songs,index,play_mode}`，歌曲字段与 `POST /api/v1/songs/remote` 兼容），由支持该能力的音箱插件用临时投送队列起播。动作受理返回 `204`。无效参数为 `400`，设备已移除为 `404`，动作与能力或当前状态冲突为 `409`，设备不可用或确认超时为 `503`。浏览器限制可能要求用户先在页面交互，控制响应后通过状态确认是否已起播。超时或断线后先读快照确认结果，尤其是切歌动作。
 
 ## 插件提供者协议
 
 插件在 `onInit` 中调用 `await songloft.mediaPlayers?.registerProvider()`。宿主使用两个保留路由，外部 HTTP 无法访问。
 
 - `GET /_host/media-players/list` 返回同样的快照结构。插件提供类型 `speaker` 或 `group` 及稳定的插件内设备 ID，宿主生成第三方使用的 ID。
-- `POST /_host/media-players/action` 传入插件内 `id`、`action` 和可选的 `volume`。插件重新验证管理状态和目标，返回 204、404、409 或 503。
+- `POST /_host/media-players/action` 传入插件内 `id`、`action`，以及动作对应的 `volume`、`position`（`seek`）或 `queue`（`set_queue`）。插件重新验证管理状态和目标，返回 204、404、409 或 503。
 
 ## Lynx 注册协议
 

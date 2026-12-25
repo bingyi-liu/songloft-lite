@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"songloft/internal/httputil"
@@ -104,6 +105,29 @@ func NewSourceFetcher(opts FetcherOpts) *SourceFetcher {
 type musicURLRequest struct {
 	SourceData json.RawMessage   `json:"source_data"`
 	Fallback   *musicURLFallback `json:"fallback,omitempty"`
+	// Purpose 区分流式播放与下载/缓存，插件可据此选择不同码率；旧插件忽略该字段。
+	Purpose string `json:"purpose,omitempty"`
+	// Quality 音源侧质量（如 320k / flac）：仅由播放请求显式指定，插件直接返回对应格式链接。
+	Quality string `json:"quality,omitempty"`
+}
+
+type sourceQualityContextKey struct{}
+
+// WithSourceQuality 把音源侧质量带入插件调用上下文；未设置时保持旧的全局默认码率行为。
+func WithSourceQuality(ctx context.Context, quality string) context.Context {
+	q := strings.ToLower(strings.TrimSpace(quality))
+	if q == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, sourceQualityContextKey{}, q)
+}
+
+func sourceQualityFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	q, _ := ctx.Value(sourceQualityContextKey{}).(string)
+	return q
 }
 
 type musicURLFallback struct {
@@ -136,7 +160,7 @@ func (f *SourceFetcher) ResolveURL(
 	song *SongInfo,
 	allowPluginFallback bool,
 ) (*ResolvedURL, error) {
-	resp, err := f.invokePluginMusicURL(ctx, entryPath, sourceData, song, allowPluginFallback)
+	resp, err := f.invokePluginMusicURL(ctx, entryPath, sourceData, song, allowPluginFallback, "play")
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +174,9 @@ func (f *SourceFetcher) invokePluginMusicURL(
 	entryPath, sourceData string,
 	song *SongInfo,
 	allowPluginFallback bool,
+	purpose string,
 ) (*musicURLResponse, error) {
-	reqBody := musicURLRequest{SourceData: json.RawMessage(sourceData)}
+	reqBody := musicURLRequest{SourceData: json.RawMessage(sourceData), Purpose: purpose, Quality: sourceQualityFromContext(ctx)}
 	if allowPluginFallback && song != nil {
 		reqBody.Fallback = &musicURLFallback{
 			Enabled:  true,
@@ -224,7 +249,7 @@ func (f *SourceFetcher) Fetch(
 	}
 
 	// 1. 调用插件 music/url
-	resp, err := f.invokePluginMusicURL(ctx, entryPath, sourceData, song, allowPluginFallback)
+	resp, err := f.invokePluginMusicURL(ctx, entryPath, sourceData, song, allowPluginFallback, "download")
 	if err != nil {
 		report(OutcomePluginInvocationFail, err.Error(), 0)
 		return nil, err

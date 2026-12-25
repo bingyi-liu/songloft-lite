@@ -69,14 +69,14 @@ Example full snapshot for the list endpoint and SSE
 - Append library artwork paths to the configured Songloft URL, keeping the deployment prefix, and fetch them from the integration backend with its token. Fetch external HTTP(S) artwork directly. Send the Songloft token only to the configured Songloft instance.
 - The first SSE event and subsequent `snapshot` events carry full JSON snapshots. Reconnect and reconcile against the new snapshot, with no cursor required. The server sends a heartbeat and checks the credential every 15 seconds. Revocation closes the stream at the next check, and new requests receive `401`.
 - A Lynx lease expires 45 seconds after its last renewal. The device keeps its ID and becomes unavailable. Turning off the switch removes the device after successful unregistration. When offline, Lynx stops executing commands immediately and unregisters when connectivity returns.
-- Actions are `play`, `pause`, `stop`, `next`, `previous` and `set_volume`. `play` resumes existing playback. Supply `volume` only for `set_volume`. Accepted actions return `204`. Invalid input returns `400`, a removed device returns `404`, capability or state conflicts return `409`, and an unavailable device or acknowledgement timeout returns `503`. A browser may require interaction on the page. Check the playback state to confirm that playback started. After a timeout or dropped connection, check the snapshot before retrying, especially for track changes.
+- Actions are `play`, `pause`, `stop`, `next`, `previous`, `set_volume`, `seek` and `set_queue`. `play` resumes existing playback. Supply `volume` only for `set_volume`, `position` (seconds) for `seek`, and `queue` (`{songs,index,play_mode}`, with song fields matching `POST /api/v1/songs/remote`) for `set_queue`; cast-capable speaker plugins start it as a temporary cast queue. Accepted actions return `204`. Invalid input returns `400`, a removed device returns `404`, capability or state conflicts return `409`, and an unavailable device or acknowledgement timeout returns `503`. A browser may require interaction on the page. Check the playback state to confirm that playback started. After a timeout or dropped connection, check the snapshot before retrying, especially for track changes.
 
 ## Plugin provider protocol
 
 A plugin calls `await songloft.mediaPlayers?.registerProvider()` during `onInit`. The host calls two reserved routes, which are inaccessible through the public plugin API.
 
 - `GET /_host/media-players/list` returns the same snapshot shape. The plugin supplies a stable internal ID and the `speaker` or `group` type. The host constructs the public ID.
-- `POST /_host/media-players/action` receives the internal `id`, `action` and optional `volume`. Verify that the target is still managed and return 204, 404, 409 or 503.
+- `POST /_host/media-players/action` receives the internal `id`, `action` and the action payload (`volume` for `set_volume`, `position` for `seek`, `queue` for `set_queue`). Verify that the target is still managed and return 204, 404, 409 or 503.
 
 ## Lynx registration protocol
 

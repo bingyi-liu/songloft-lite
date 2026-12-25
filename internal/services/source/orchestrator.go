@@ -3,6 +3,8 @@ package source
 import (
 	"context"
 	"errors"
+	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"math/rand"
 	"os"
@@ -70,17 +72,37 @@ type OrchestratorOpts struct {
 	FallbackJitter time.Duration // 默认 2s
 	// AsyncReassignDedupe 同一 songID 的 AsyncReassign 多次调用去重 TTL
 	AsyncReassignDedupe time.Duration // 默认 5min
+	// ResolvedURLCacheTTL 插件解析出的播放直链在内存中的复用 TTL。
+	// 预取下一首与真正播放会请求同一首歌；短时缓存 + 并发合并可避免重复调用
+	// 单 worker 的插件（每次调用都要新建沙箱并等待音源脚本取链）。
+	// 默认 90s；错误响应会由播放路径主动失效，避免复用已失效直链。
+	ResolvedURLCacheTTL time.Duration
 	// ActivityRegistry AsyncReassign 注入到上层 playActivity 的桥接接口；nil 时不跟踪。
 	ActivityRegistry ReassignTracker
 }
 
 // SourceOrchestrator 编排 Fetcher + Resolver + SongUpdater。
 // 是上层(CacheService、ConvertService)与音源逻辑的唯一入口。
+type resolvedURLCacheEntry struct {
+	url       *ResolvedURL
+	expiresAt time.Time
+}
+
+type resolvedURLFlight struct {
+	done chan struct{}
+	url  *ResolvedURL
+	err  error
+}
+
 type SourceOrchestrator struct {
 	opts OrchestratorOpts
 
 	mu             sync.Mutex
 	reassignActive map[int64]time.Time // songID → 上次 reassign 时间(去重)
+
+	urlMu       sync.Mutex
+	urlCache    map[string]resolvedURLCacheEntry
+	urlInflight map[string]*resolvedURLFlight
 }
 
 func NewSourceOrchestrator(opts OrchestratorOpts) *SourceOrchestrator {
@@ -102,9 +124,14 @@ func NewSourceOrchestrator(opts OrchestratorOpts) *SourceOrchestrator {
 	if opts.AsyncReassignDedupe <= 0 {
 		opts.AsyncReassignDedupe = 5 * time.Minute
 	}
+	if opts.ResolvedURLCacheTTL <= 0 {
+		opts.ResolvedURLCacheTTL = 90 * time.Second
+	}
 	return &SourceOrchestrator{
 		opts:           opts,
 		reassignActive: make(map[int64]time.Time),
+		urlCache:       make(map[string]resolvedURLCacheEntry),
+		urlInflight:    make(map[string]*resolvedURLFlight),
 	}
 }
 
@@ -215,13 +242,97 @@ func (o *SourceOrchestrator) sleepRetry(ctx context.Context) bool {
 	}
 }
 
+func cloneResolvedURL(in *ResolvedURL) *ResolvedURL {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	if in.Headers != nil {
+		out.Headers = make(map[string]string, len(in.Headers))
+		for k, v := range in.Headers {
+			out.Headers[k] = v
+		}
+	}
+	return &out
+}
+
+func resolvedURLKey(song *SongInfo, quality string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(song.SourceData))
+	return fmt.Sprintf("%d|%s|%s|%s|%s|%x", song.ID, song.Title, song.Artist, song.PluginEntryPath, quality, h.Sum64())
+}
+
 // ResolveURL 解析插件歌曲的可下载音频 URL（不下载）。
 // 仅调用主源插件，不走 L2 fallback。用于流式代理场景。
+//
+// 同一 (song, source_data, quality) 的并发解析会合并成一次插件调用；成功结果在
+// 短时间内复用。这样「下一首预取」与真正点击播放、或浏览器/音箱重复的 Range 请求，
+// 不会排队重复调用单 worker 插件（每次调用都要创建沙箱并等待音源脚本）。
 func (o *SourceOrchestrator) ResolveURL(ctx context.Context, song *SongInfo) (*ResolvedURL, error) {
 	if song == nil {
 		return nil, errors.New("song is nil")
 	}
-	return o.opts.Fetcher.ResolveURL(ctx, song.PluginEntryPath, song.SourceData, song, true)
+	key := resolvedURLKey(song, sourceQualityFromContext(ctx))
+	now := time.Now()
+
+	o.urlMu.Lock()
+	if entry, ok := o.urlCache[key]; ok {
+		if now.Before(entry.expiresAt) {
+			res := cloneResolvedURL(entry.url)
+			o.urlMu.Unlock()
+			return res, nil
+		}
+		delete(o.urlCache, key)
+	}
+	if flight, ok := o.urlInflight[key]; ok {
+		o.urlMu.Unlock()
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				return nil, flight.err
+			}
+			return cloneResolvedURL(flight.url), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	flight := &resolvedURLFlight{done: make(chan struct{})}
+	o.urlInflight[key] = flight
+	o.urlMu.Unlock()
+
+	res, err := o.opts.Fetcher.ResolveURL(ctx, song.PluginEntryPath, song.SourceData, song, true)
+
+	o.urlMu.Lock()
+	flight.url = cloneResolvedURL(res)
+	flight.err = err
+	if err == nil && flight.url != nil {
+		o.urlCache[key] = resolvedURLCacheEntry{
+			url:       cloneResolvedURL(res),
+			expiresAt: time.Now().Add(o.opts.ResolvedURLCacheTTL),
+		}
+	}
+	if current, ok := o.urlInflight[key]; ok && current == flight {
+		delete(o.urlInflight, key)
+	}
+	close(flight.done)
+	o.urlMu.Unlock()
+
+	if err != nil {
+		return nil, err
+	}
+	return cloneResolvedURL(res), nil
+}
+
+// InvalidateResolvedURL 丢弃歌曲的缓存播放直链（上游返回错误/超时时调用）。
+// quality 为空表示常规播放（未指定 source_quality）对应的缓存键。
+func (o *SourceOrchestrator) InvalidateResolvedURL(song *SongInfo, quality string) {
+	if o == nil || song == nil {
+		return
+	}
+	key := resolvedURLKey(song, quality)
+	o.urlMu.Lock()
+	delete(o.urlCache, key)
+	o.urlMu.Unlock()
 }
 
 // AsyncReassign 在后台为指定 song 寻找新源并更新字段。

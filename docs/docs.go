@@ -2818,7 +2818,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "设备受理后返回 204。play 恢复现有播放，set_volume 使用 0 至 1 的值。通过设备状态确认实际结果。",
+                "description": "设备受理后返回 204。play 恢复现有播放，set_volume 使用 0 至 1 的值，seek 使用秒级 position，set_queue 传入 queue 起播投送会话。通过设备状态确认实际结果。",
                 "consumes": [
                     "application/json"
                 ],

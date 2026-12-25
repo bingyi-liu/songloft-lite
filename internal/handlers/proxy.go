@@ -462,7 +462,7 @@ func ServeRemoteResourceWithCache(
 	headers map[string]string,
 	onCached func(tmpPath, contentType string),
 	onCacheMiss func(),
-) {
+) error {
 	bypassCache := onCached == nil && onCacheMiss == nil
 	method := http.MethodGet
 	if bypassCache && r.Method == http.MethodHead {
@@ -472,7 +472,7 @@ func ServeRemoteResourceWithCache(
 	if err != nil {
 		slog.Warn("remote resource request creation failed", "url", resourceURL, "error", err)
 		respondError(w, http.StatusInternalServerError, "resource fetch failed", nil)
-		return
+		return err
 	}
 
 	if upstreamReq.URL.User != nil {
@@ -516,7 +516,7 @@ func ServeRemoteResourceWithCache(
 		if r.Context().Err() != nil && onCacheMiss != nil {
 			go onCacheMiss()
 		}
-		return
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -524,10 +524,13 @@ func ServeRemoteResourceWithCache(
 	if bypassCache {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(resp.StatusCode)
-		if _, err := io.Copy(w, resp.Body); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Debug("proxy stream copy failed", "error", err)
+		if _, err := io.Copy(w, resp.Body); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				slog.Debug("proxy stream copy failed", "error", err)
+			}
+			return err
 		}
-		return
+		return nil
 	}
 	w.WriteHeader(resp.StatusCode)
 
@@ -538,10 +541,13 @@ func ServeRemoteResourceWithCache(
 		tmpFile, tmpErr := os.CreateTemp("", "songloft-proxy-cache-*"+ext)
 		if tmpErr != nil {
 			// w.WriteHeader 已调用，临时文件创建失败时直接流式转发
-			if _, err := io.Copy(w, resp.Body); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Debug("proxy stream copy failed (no cache)", "error", err)
+			if _, err := io.Copy(w, resp.Body); err != nil {
+				if !errors.Is(err, context.Canceled) {
+					slog.Debug("proxy stream copy failed (no cache)", "error", err)
+				}
+				return err
 			}
-			return
+			return nil
 		}
 		tmpPath := tmpFile.Name()
 
@@ -551,25 +557,30 @@ func ServeRemoteResourceWithCache(
 
 		if copyErr == nil && written >= services.MinAudioSize && onCached != nil {
 			go onCached(tmpPath, contentType)
-		} else {
-			os.Remove(tmpPath)
-			if copyErr != nil && r.Context().Err() != nil && onCacheMiss != nil {
-				go onCacheMiss()
-			}
+			return nil
 		}
+		os.Remove(tmpPath)
+		if copyErr != nil && r.Context().Err() != nil && onCacheMiss != nil {
+			go onCacheMiss()
+		}
+		return copyErr
 	case http.StatusPartialContent:
 		// w.WriteHeader 已调用，流式转发 partial content
-		if _, err := io.Copy(w, resp.Body); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Debug("proxy partial content copy failed", "error", err)
+		_, copyErr := io.Copy(w, resp.Body)
+		if copyErr != nil && !errors.Is(copyErr, context.Canceled) {
+			slog.Debug("proxy partial content copy failed", "error", copyErr)
 		}
 		if onCacheMiss != nil {
 			go onCacheMiss()
 		}
+		return copyErr
 	default:
 		slog.Warn("remote resource upstream error", "url", upstreamReq.URL.String(), "status", resp.StatusCode)
 		// w.WriteHeader 已调用，流式转发上游错误响应
-		if _, err := io.Copy(w, resp.Body); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Debug("proxy upstream error copy failed", "error", err)
+		_, copyErr := io.Copy(w, resp.Body)
+		if copyErr != nil && !errors.Is(copyErr, context.Canceled) {
+			slog.Debug("proxy upstream error copy failed", "error", copyErr)
 		}
+		return fmt.Errorf("upstream status %d", resp.StatusCode)
 	}
 }
