@@ -27,7 +27,7 @@ This repository is a personal fork of [songloft-org/songloft](https://github.com
 - **Player & lyrics**: uniform lyric row geometry with fade and smooth centered scrolling; deferred lyric fetch for remote plugin songs; next-track `warm=1` Range prefetch without interrupting the current stream.
 - **Playback latency**: 90s resolved-URL cache with inflight coalescing; 5-minute QuickJS sandbox env reuse; per-device `source_quality` passed to sources; cache invalidation on upstream errors.
 - **Backend**: 3-minute discover cache with inflight dedupe; `no-cache` for JS plugin bundles; lyric provider integration with the fused lxmusic plugin; per-model audio format support for the MioT plugin.
-- **Companion repos**: [lxmusic fused plugin](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [miot lite plugin](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx fork](https://github.com/bingyi-liu/songloft-player-lynx) · [UI proposal](https://github.com/bingyi-liu/songloft-ui-proposal)
+- **Companion repos**: [lxmusic fused plugin](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [miot lite plugin](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx fork](https://github.com/bingyi-liu/songloft-player-lynx)
 
 ### Mobile screenshots
 

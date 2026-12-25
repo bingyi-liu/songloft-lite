@@ -1,0 +1,177 @@
+name: Fork Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub Release tag
+        required: true
+        default: install-v2.13.16
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  frontend:
+    name: Build embedded Lynx Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init clients/player-lynx submodule
+        run: git submodule update --init --recursive --depth 1 -- clients/player-lynx
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.15.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: clients/player-lynx/pnpm-lock.yaml
+
+      - name: Build Lynx Web (embedded mode)
+        shell: bash
+        env:
+          VERSION: "2.13.16"
+          GIT_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')
+          make build-frontend-web-embedded VERSION="$VERSION" GIT_COMMIT="$GIT_COMMIT" BUILD_TIME="$BUILD_TIME"
+
+      - name: Verify embedded Web deployment contract
+        working-directory: clients/player-lynx
+        run: node --test scripts/__tests__/web-embedded.node-test.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-web-embedded
+          path: clients/player-build/web-embedded
+          if-no-files-found: error
+          retention-days: 7
+
+  binaries:
+    name: Build ${{ matrix.suffix }}
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            suffix: linux-amd64
+          - goos: linux
+            goarch: arm64
+            suffix: linux-arm64
+          - goos: linux
+            goarch: arm
+            goarm: "7"
+            suffix: linux-armv7
+          - goos: windows
+            goarch: amd64
+            suffix: windows-amd64
+            ext: .exe
+          - goos: darwin
+            goarch: amd64
+            suffix: darwin-amd64
+          - goos: darwin
+            goarch: arm64
+            suffix: darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Init pkg/tag submodule
+        run: git submodule update --init --recursive --depth 1 -- pkg/tag
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-web-embedded
+          path: clients/player-build/web-embedded
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install UPX
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq upx
+
+      - name: Build full binary with embedded web
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's|^// @version ||p' main.go | head -1)
+          BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')
+          OUTPUT="songloft-${{ matrix.suffix }}${{ matrix.ext }}"
+          GOARM_ARG=""
+          if [ -n "${{ matrix.goarm }}" ]; then GOARM_ARG="GOARM=${{ matrix.goarm }}"; fi
+          make build-cross \
+            GOOS=${{ matrix.goos }} \
+            GOARCH=${{ matrix.goarch }} \
+            $GOARM_ARG \
+            OUTPUT="$OUTPUT" \
+            VERSION="$VERSION" \
+            GIT_COMMIT="$GITHUB_SHA" \
+            BUILD_TIME="$BUILD_TIME" \
+            BUILD_TYPE=full
+          ls -lh "$OUTPUT"
+          file "$OUTPUT" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.suffix }}
+          path: songloft-${{ matrix.suffix }}${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish install packages
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-files
+          sha256sum songloft-* > checksums.txt
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-files/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" release-files/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Songloft 后端安装包 $RELEASE_TAG" \
+              --notes "GitHub Actions 从 songloft-lite 定制分支构建的 Songloft 后端完整版（嵌入定制版 Lynx Web）。"
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,assets

@@ -27,7 +27,7 @@
 - **播放器与歌词**：歌词统一行高、淡入淡出与平滑居中滚动；远程插件歌曲延后歌词请求；下一首提前通过 `warm=1` Range 预热；播放/切歌优先释放当前流。
 - **播放延迟优化**：音源解析结果 90 秒缓存与并发合并；QuickJS 沙箱环境 5 分钟复用；按设备型号透传 `source_quality` 到音源侧；上游失败时自动失效缓存。
 - **后端增强**：发现页 3 分钟缓存 + inflight 去重；JS 插件静态资源 `no-cache`；与落雪音源融合版配合提供远程歌词提供者；智能音箱插件按设备型号选择音源侧音质。
-- **配套仓库**：[落雪音源（融合版）](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [智能音箱插件（miot lite）](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx 客户端](https://github.com/bingyi-liu/songloft-player-lynx) · [UI 原型](https://github.com/bingyi-liu/songloft-ui-proposal)
+- **配套仓库**：[落雪音源（融合版）](https://github.com/bingyi-liu/songloft-plugin-lxmusic) · [智能音箱插件（miot lite）](https://github.com/bingyi-liu/songloft-plugin-miot-lite) · [player-lynx 客户端](https://github.com/bingyi-liu/songloft-player-lynx)
 
 ### 手机端截图
 
